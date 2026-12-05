@@ -4,7 +4,7 @@ import { api, ApiRequestError, type Shop } from "../api.ts";
 import { Card, CardHead, ErrorBanner, Loading, Modal, PageHead } from "../components/ui.tsx";
 import { ItemCombo, type ItemChoice } from "../components/ItemCombo.tsx";
 import { derivedUnitPricePaise, formatPaise, lineTotalPaise, rupeesToPaise } from "@shared/money.ts";
-import { UNITS, type Unit } from "@shared/units.ts";
+import { isProduce, normalizeProduceQuantity, UNITS, type Unit } from "@shared/units.ts";
 import { PAYMENT_METHODS, type PaymentMethod } from "@shared/schemas.ts";
 import type { Category, Item } from "@shared/types.ts";
 import type { BillInput } from "@shared/schemas.ts";
@@ -217,10 +217,26 @@ export function BillEntry() {
   const statedPaise = rupeesToPaise(statedTotal);
   const difference = statedPaise === null ? null : computed.total - statedPaise;
 
+  function lineIsProduce(line: LineDraft): boolean {
+    if (line.itemId !== null) return isProduce(items.find((item) => item.id === line.itemId)?.categoryName);
+    if (line.newItem?.categoryId) {
+      return isProduce(categories.find((category) => category.id === line.newItem!.categoryId)?.name);
+    }
+    return false;
+  }
+
   function buildPayload(): BillInput | null {
     const payloadLines: BillInput["lines"] = [];
 
-    for (const line of lines) {
+    for (const rawLine of lines) {
+      // Vegetables and fruits weighed in g are saved in kg (the server enforces this too).
+      const line =
+        rawLine.unit === "g" && rawLine.quantity !== "" && lineIsProduce(rawLine)
+          ? (() => {
+              const normalized = normalizeProduceQuantity(Number(rawLine.quantity), rawLine.unit);
+              return { ...rawLine, quantity: String(normalized.quantity), unit: normalized.unit };
+            })()
+          : rawLine;
       const quantity = Number(line.quantity);
       const lineTotalPaiseValue = rupeesToPaise(line.lineTotal);
       const hasItem = line.itemId !== null || line.newItem !== null;
@@ -605,7 +621,17 @@ function NewItemDialog({
       <div className="form-row" style={{ marginBottom: "1rem" }}>
         <div>
           <label htmlFor="new-category">Category</label>
-          <select id="new-category" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+          <select
+            id="new-category"
+            value={categoryId}
+            onChange={(event) => {
+              const next = event.target.value;
+              setCategoryId(next);
+              // Vegetables and fruits are bought by weight unless the user says otherwise.
+              const nextName = categories.find((category) => category.id === next)?.name;
+              if (isProduce(nextName) && (defaultUnit === "pcs" || defaultUnit === "g")) setDefaultUnit("kg");
+            }}
+          >
             <option value="">Uncategorised</option>
             {categories.map((category) => (
               <option key={category.id} value={category.id}>
@@ -643,7 +669,10 @@ function NewItemDialog({
               brand: brand.trim(),
               name: name.trim(),
               categoryId: categoryId === "" ? null : categoryId,
-              defaultUnit,
+              defaultUnit:
+                defaultUnit === "g" && isProduce(categories.find((category) => category.id === categoryId)?.name)
+                  ? "kg"
+                  : defaultUnit,
               packSize: null,
             })
           }

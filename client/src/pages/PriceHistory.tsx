@@ -6,7 +6,7 @@ import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { PriceHistoryTabs } from "../components/PriceHistoryTabs.tsx";
 import { Card, CardHead, Empty, ErrorBanner, Loading, PageHead } from "../components/ui.tsx";
 import { formatPaise } from "@shared/money.ts";
-import { BASE_PRICE_STEP } from "@shared/units.ts";
+import { priceStepFor, rescaleBasePrice } from "@shared/units.ts";
 import type { Item, PriceHistory as PriceHistoryData } from "@shared/types.ts";
 
 /** Recharts renders into SVG, so chart colours come from CSS variables resolved at runtime. */
@@ -43,10 +43,13 @@ export function PriceHistory() {
       .finally(() => setLoading(false));
   }, [id]);
 
-  const stepLabel = history?.baseUnit ? BASE_PRICE_STEP[history.baseUnit].label : "";
+  const category = history?.item.categoryName ?? null;
+  const stepLabel = history?.baseUnit ? priceStepFor(history.baseUnit, category).label : "";
+  // Server prices are per 100 g / 100 ml / pc; produce by weight is shown per kg instead.
+  const toStep = (paise: number) => (history?.baseUnit ? rescaleBasePrice(paise, history.baseUnit, category) : paise);
   const historyData = (history?.points ?? []).map((point) => ({
     date: point.billDate,
-    rupees: point.basePricePaise / 100,
+    rupees: toStep(point.basePricePaise) / 100,
     shop: point.shop,
     detail: `${point.quantity} ${point.unit} @ ${formatPaise(point.unitPricePaise)}/${point.unit}`,
   }));
@@ -110,12 +113,12 @@ export function PriceHistory() {
               <div className="grid cols-4" style={{ marginBottom: "1rem" }}>
                 <div className="stat" style={{ padding: 0 }}>
                   <div className="stat-label">Latest</div>
-                  <div className="stat-value">{formatPaise(Math.round(history.latestBasePricePaise!))}</div>
+                  <div className="stat-value">{formatPaise(Math.round(toStep(history.latestBasePricePaise!)))}</div>
                   <div className="stat-note faint">{stepLabel}</div>
                 </div>
                 <div className="stat" style={{ padding: 0 }}>
                   <div className="stat-label">First recorded</div>
-                  <div className="stat-value">{formatPaise(Math.round(history.firstBasePricePaise!))}</div>
+                  <div className="stat-value">{formatPaise(Math.round(toStep(history.firstBasePricePaise!)))}</div>
                   <div className="stat-note faint">{history.points[0]!.billDate}</div>
                 </div>
                 <div className="stat" style={{ padding: 0 }}>
@@ -222,7 +225,7 @@ export function PriceHistory() {
                           <td className="num-cell mono" data-label={`Price ${stepLabel}`}>
                             {/* One wrapper so this cell is a single flex item on mobile. */}
                             <div>
-                              {formatPaise(Math.round(point.basePricePaise))}
+                              {formatPaise(Math.round(toStep(point.basePricePaise)))}
                               {delta !== null && delta !== 0 && (
                                 <span className={delta > 0 ? "up" : "down"} style={{ marginLeft: 6 }}>
                                   {delta > 0 ? "▲" : "▼"}

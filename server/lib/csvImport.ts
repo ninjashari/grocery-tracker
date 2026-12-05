@@ -3,10 +3,10 @@ import { withTransaction } from "../db/connection.ts";
 import { Bill, Category, Item } from "../db/models/index.ts";
 import { badRequest } from "./http.ts";
 import { refreshLastPurchase } from "./bills.ts";
-import { findOrCreateItem } from "./items.ts";
+import { findOrCreateItem, produceItemIds } from "./items.ts";
 import { parseCsvWithHeader } from "../../shared/csv.ts";
 import { derivedUnitPricePaise, lineTotalPaise, rupeesToPaise } from "../../shared/money.ts";
-import { isUnit, toBaseQuantity, type Unit } from "../../shared/units.ts";
+import { isUnit, normalizeProduceQuantity, toBaseQuantity, type Unit } from "../../shared/units.ts";
 import { PAYMENT_METHODS, type PaymentMethod } from "../../shared/schemas.ts";
 import type { ImportPreview, ImportResult, ImportRowError } from "../../shared/types.ts";
 
@@ -267,12 +267,16 @@ export async function commitImport(householdId: string, userId: string, staged: 
           session,
         );
         affectedItemIds.add(itemId);
-        const { baseQuantity, baseUnit } = toBaseQuantity(line.quantity, line.unit);
-        const unitPricePaise = derivedUnitPricePaise(line.lineTotalPaise, line.quantity);
+        const isProduce = (await produceItemIds(householdId, [itemId], session)).has(itemId);
+        const { quantity, unit } = isProduce
+          ? normalizeProduceQuantity(line.quantity, line.unit)
+          : { quantity: line.quantity, unit: line.unit };
+        const { baseQuantity, baseUnit } = toBaseQuantity(quantity, unit);
+        const unitPricePaise = derivedUnitPricePaise(line.lineTotalPaise, quantity);
         lines.push({
           itemId,
-          quantity: line.quantity,
-          unit: line.unit,
+          quantity,
+          unit,
           lineTotalPaise: line.lineTotalPaise,
           unitPricePaise,
           baseQuantity,

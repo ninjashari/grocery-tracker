@@ -515,3 +515,127 @@ describe("catalog rules", () => {
     expect(remaining.some((category) => category.id === inUse.id)).toBe(false);
   });
 });
+
+describe("produce in kg", () => {
+  const call = client();
+  let produceId = "";
+  let snacksId = "";
+
+  type Line = { itemId: string; itemName: string; quantity: number; unit: string; baseQuantity: number; baseUnit: string; unitPricePaise: number };
+
+  beforeAll(async () => {
+    await call("POST", "/api/auth/signup", {
+      email: "produce@example.com",
+      password: "hunter2hunter2",
+      name: "Produce",
+      householdName: "Produce House",
+    });
+    const categories = (await call("GET", "/api/categories")).data as { id: string; name: string }[];
+    produceId = categories.find((c) => c.name === "Produce")!.id;
+    snacksId = categories.find((c) => c.name === "Snacks")!.id;
+  });
+
+  it("saves produce weighed in g as kg, leaving other categories alone", async () => {
+    const bill = await call("POST", "/api/bills", {
+      billDate: "2026-11-01",
+      shop: "Market",
+      paymentMethod: "Cash",
+      statedTotalPaise: null,
+      note: "",
+      lines: [
+        { newItem: { brand: "", name: "Carrot", categoryId: produceId, defaultUnit: "g" }, quantity: 500, unit: "g", lineTotalPaise: R(30) },
+        { newItem: { brand: "", name: "Banana", categoryId: produceId, defaultUnit: "dozen" }, quantity: 1, unit: "dozen", lineTotalPaise: R(60) },
+        { newItem: { brand: "", name: "Peanuts", categoryId: snacksId, defaultUnit: "g" }, quantity: 200, unit: "g", lineTotalPaise: R(40) },
+      ],
+    });
+    expect(bill.status).toBe(201);
+    const lines = bill.data["lines"] as Line[];
+    const carrot = lines.find((l) => l.itemName === "Carrot")!;
+    expect(carrot).toMatchObject({ quantity: 0.5, unit: "kg", baseQuantity: 500, baseUnit: "g", unitPricePaise: R(60) });
+    expect(lines.find((l) => l.itemName === "Banana")).toMatchObject({ quantity: 1, unit: "dozen" });
+    expect(lines.find((l) => l.itemName === "Peanuts")).toMatchObject({ quantity: 200, unit: "g" });
+
+    const item = await call("GET", `/api/items/${carrot.itemId}`);
+    expect(item.data["defaultUnit"]).toBe("kg");
+    expect(item.data["lastUnit"]).toBe("kg");
+  });
+
+  it("converts g to kg in the bulk line editor and on item create/update", async () => {
+    const [carrot] = (await call("GET", "/api/items?q=Carrot")).data as { id: string }[];
+    const purchases = (await call("GET", `/api/items/${carrot!.id}/bills`)).data as { billId: string; lineId: string }[];
+    const edited = await call("PATCH", `/api/items/${carrot!.id}/bills`, {
+      edits: [{ billId: purchases[0]!.billId, lineId: purchases[0]!.lineId, quantity: 750, unit: "g" }],
+    });
+    expect((edited.data as Line[])[0]).toMatchObject({ quantity: 0.75, unit: "kg", baseQuantity: 750 });
+
+    const created = await call("POST", "/api/items", { name: "Ginger", categoryId: produceId, defaultUnit: "g", packSize: 250 });
+    expect(created.data).toMatchObject({ defaultUnit: "kg", packSize: 0.25 });
+    const updated = await call("PATCH", `/api/items/${created.data["id"]}`, { defaultUnit: "g", packSize: 100 });
+    expect(updated.data).toMatchObject({ defaultUnit: "kg", packSize: 0.1 });
+  });
+
+  it("imports produce weighed in g as kg", async () => {
+    const csv = [
+      "bill_date,shop,payment_method,brand,item_name,category,quantity,unit,unit_price,line_total",
+      "2026-11-02,Market,Cash,,Tomato,Produce,600,g,,24.00",
+    ].join("\r\n");
+    expect((await call("POST", "/api/data/import", { csv, confirm: true })).status).toBe(201);
+    const [tomato] = (await call("GET", "/api/items?q=Tomato")).data as { id: string; defaultUnit: string }[];
+    expect(tomato!.defaultUnit).toBe("kg");
+    const [line] = (await call("GET", `/api/items/${tomato!.id}/bills`)).data as Line[];
+    expect(line).toMatchObject({ quantity: 0.6, unit: "kg", baseQuantity: 600 });
+  });
+
+  it("fixes existing produce lines stored in g with the one-off clean-up", async () => {
+    const { Bill, Household, Item } = await import("../server/db/models/index.ts");
+    const { normalizeProduceUnits } = await import("../server/lib/produceUnits.ts");
+    const household = await Household.findOne({ name: "Produce House" });
+    const householdId = household!._id.toString();
+
+    // Simulate legacy data: an item with defaultUnit pcs bought mostly in g, plus one pcs line.
+    const [onion] = await Item.create([
+      { householdId, brand: "", brandLower: "", name: "Onion", nameLower: "onion", categoryId: produceId, defaultUnit: "pcs" },
+    ]);
+    const line = (quantity: number, unit: string, baseQuantity: number, baseUnit: string, total: number) => ({
+      itemId: onion!._id, quantity, unit, lineTotalPaise: total, unitPricePaise: total / quantity, baseQuantity, baseUnit,
+    });
+    await Bill.create({
+      householdId, billDate: "2026-11-03", shop: "Market", shopLower: "market", paymentMethod: "Cash",
+      lines: [line(1500, "g", 1500, "g", R(45)), line(250, "g", 250, "g", R(10)), line(3, "pcs", 3, "pcs", R(12))],
+    });
+
+    const dry = await normalizeProduceUnits(householdId, false);
+    expect(dry.linesConverted).toBe(2);
+    expect(dry.mixed.map((m) => m.label)).toContain("Onion");
+    const untouched = await Bill.findOne({ householdId, billDate: "2026-11-03" });
+    expect(untouched!.lines[0]!.unit).toBe("g");
+
+    const applied = await normalizeProduceUnits(householdId, true);
+    expect(applied.itemsUpdated).toBeGreaterThanOrEqual(1);
+    const fixed = await Bill.findOne({ householdId, billDate: "2026-11-03" });
+    expect(fixed!.lines.map((l) => [l.quantity, l.unit, l.baseQuantity])).toEqual([
+      [1.5, "kg", 1500],
+      [0.25, "kg", 250],
+      [3, "pcs", 3],
+    ]);
+    expect(fixed!.lines[0]!.unitPricePaise).toBe(R(30));
+    expect((await Item.findById(onion!._id))!.defaultUnit).toBe("kg");
+
+    // Peanuts (Snacks) were bought in g and must stay that way.
+    const peanuts = await Item.findOne({ householdId, nameLower: "peanuts" });
+    const peanutBill = await Bill.findOne({ householdId, "lines.itemId": peanuts!._id });
+    expect(peanutBill!.lines.find((l) => l.itemId.equals(peanuts!._id))!.unit).toBe("g");
+
+    const again = await normalizeProduceUnits(householdId, false);
+    expect(again.linesConverted).toBe(0);
+  });
+
+  it("quotes produce prices per kg and totals produce in kg", async () => {
+    const { formatBaseQuantity, priceStepFor, rescaleBasePrice } = await import("../shared/units.ts");
+    expect(priceStepFor("g", "Produce")).toEqual({ step: 1000, label: "per kg" });
+    expect(priceStepFor("g", "Snacks").label).toBe("per 100 g");
+    expect(rescaleBasePrice(300, "g", "Produce")).toBe(3000); // Rs 3 / 100 g = Rs 30 / kg
+    expect(formatBaseQuantity(250, "g", "Produce")).toBe("0.25 kg");
+    expect(formatBaseQuantity(250, "g", "Snacks")).toBe("250 g");
+  });
+});

@@ -9,6 +9,7 @@ import {
   escapeRegex,
   getItem,
   listItems,
+  produceItemUnits,
   requireItem,
 } from "../lib/items.ts";
 import { bulkUpdateItemLines, listBillLinesForItem } from "../lib/bills.ts";
@@ -119,7 +120,8 @@ itemsRouter.post(
     const input = parseOrThrow(itemCreateSchema, req.body);
 
     await assertItemNameFree(householdId, input.brand, input.name);
-    await assertCategoryInHousehold(householdId, input.categoryId);
+    const categoryName = await assertCategoryInHousehold(householdId, input.categoryId);
+    const units = produceItemUnits(categoryName, input.defaultUnit, input.packSize ?? null);
 
     const created = await Item.create({
       householdId,
@@ -128,8 +130,8 @@ itemsRouter.post(
       name: input.name,
       nameLower: input.name.toLowerCase(),
       categoryId: input.categoryId,
-      defaultUnit: input.defaultUnit,
-      packSize: input.packSize,
+      defaultUnit: units.defaultUnit,
+      packSize: units.packSize,
     });
 
     res.status(201).json(await getItem(householdId, created._id.toString()));
@@ -149,7 +151,16 @@ itemsRouter.patch(
     if (brand !== current.brand || name !== current.name) {
       await assertItemNameFree(householdId, brand, name, id);
     }
-    if (input.categoryId !== undefined) await assertCategoryInHousehold(householdId, input.categoryId);
+    const categoryId = input.categoryId !== undefined ? input.categoryId : current.categoryId;
+    const categoryName =
+      input.categoryId !== undefined
+        ? await assertCategoryInHousehold(householdId, input.categoryId)
+        : current.categoryName;
+    const units = produceItemUnits(
+      categoryName,
+      input.defaultUnit ?? current.defaultUnit,
+      input.packSize !== undefined ? input.packSize : current.packSize,
+    );
 
     await Item.updateOne(
       { _id: id },
@@ -159,9 +170,9 @@ itemsRouter.patch(
           brandLower: brand.toLowerCase(),
           name,
           nameLower: name.toLowerCase(),
-          categoryId: input.categoryId !== undefined ? input.categoryId : current.categoryId,
-          defaultUnit: input.defaultUnit ?? current.defaultUnit,
-          packSize: input.packSize !== undefined ? input.packSize : current.packSize,
+          categoryId,
+          defaultUnit: units.defaultUnit,
+          packSize: units.packSize,
           archived: input.archived ?? current.archived,
         },
       },
