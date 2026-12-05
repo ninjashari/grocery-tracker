@@ -2,8 +2,8 @@ import { isValidObjectId, Types, type ClientSession } from "mongoose";
 import { withTransaction } from "../db/connection.ts";
 import { Bill, Item } from "../db/models/index.ts";
 import { notFound } from "./http.ts";
-import { findOrCreateItem } from "./items.ts";
-import { toBaseQuantity, type Unit } from "../../shared/units.ts";
+import { findOrCreateItem, produceItemIds } from "./items.ts";
+import { normalizeProduceQuantity, toBaseQuantity, type Unit } from "../../shared/units.ts";
 import { derivedUnitPricePaise } from "../../shared/money.ts";
 import type { BillInput, PaymentMethod } from "../../shared/schemas.ts";
 import type { Bill as BillShape, BillLine, BillSummary, ItemPurchase } from "../../shared/types.ts";
@@ -243,20 +243,31 @@ export async function saveBill(
   }
 
   const savedId = await withTransaction(async (session) => {
-    const lines = [];
+    const itemIds: string[] = [];
     for (const line of input.lines) {
       const itemId =
         line.itemId !== undefined
           ? await assertItemInHousehold(householdId, line.itemId, session)
           : await findOrCreateItem(householdId, line.newItem!, session);
       affectedItemIds.add(itemId);
+      itemIds.push(itemId);
+    }
+    const produce = await produceItemIds(householdId, itemIds, session);
 
-      const { baseQuantity, baseUnit } = toBaseQuantity(line.quantity, line.unit);
-      const unitPricePaise = derivedUnitPricePaise(line.lineTotalPaise, line.quantity);
+    const lines = [];
+    for (const [index, line] of input.lines.entries()) {
+      const itemId = itemIds[index]!;
+      // Produce weighed in g is stored as kg so every purchase of it reads the same way.
+      const { quantity, unit } = produce.has(itemId)
+        ? normalizeProduceQuantity(line.quantity, line.unit)
+        : { quantity: line.quantity, unit: line.unit };
+
+      const { baseQuantity, baseUnit } = toBaseQuantity(quantity, unit);
+      const unitPricePaise = derivedUnitPricePaise(line.lineTotalPaise, quantity);
       lines.push({
         itemId,
-        quantity: line.quantity,
-        unit: line.unit,
+        quantity,
+        unit,
         lineTotalPaise: line.lineTotalPaise,
         unitPricePaise,
         baseQuantity,
@@ -301,7 +312,9 @@ export async function bulkUpdateItemLines(
   edits: { billId: string; lineId: string; quantity: number; unit: Unit }[],
 ): Promise<ItemPurchase[]> {
   await withTransaction(async (session) => {
-    for (const edit of edits) {
+    const isProduce = (await produceItemIds(householdId, [itemId], session)).has(itemId);
+    for (const rawEdit of edits) {
+      const edit = isProduce ? { ...rawEdit, ...normalizeProduceQuantity(rawEdit.quantity, rawEdit.unit) } : rawEdit;
       const bill = await Bill.findOne({ _id: edit.billId, householdId }).session(session);
       if (!bill) throw notFound("Bill not found");
 

@@ -5,7 +5,7 @@ import { usePersistedSearchParams } from "../hooks/usePersistedSearchParams.ts";
 import { usePersistedState } from "../hooks/usePersistedState.ts";
 import { Card, Empty, ErrorBanner, Loading, Modal, PageHead } from "../components/ui.tsx";
 import { formatPaise } from "@shared/money.ts";
-import { UNITS, type Unit } from "@shared/units.ts";
+import { isProduce, UNITS, type Unit } from "@shared/units.ts";
 import type { Category, Item } from "@shared/types.ts";
 
 export function Items() {
@@ -354,7 +354,17 @@ function ItemDialog({
       <div className="form-row" style={{ marginBottom: "1rem" }}>
         <div>
           <label htmlFor="item-category">Category</label>
-          <select id="item-category" value={categoryId} onChange={(event) => setCategoryId(event.target.value)}>
+          <select
+            id="item-category"
+            value={categoryId}
+            onChange={(event) => {
+              const next = event.target.value;
+              setCategoryId(next);
+              // Vegetables and fruits bought by weight are kept in kg; the server converts g too.
+              if (!isProduce(categories.find((category) => category.id === next)?.name)) return;
+              if (defaultUnit === "g" || (item === null && defaultUnit === "pcs")) setDefaultUnit("kg");
+            }}
+          >
             <option value="">Uncategorised</option>
             {categories.map((category) => (
               <option key={category.id} value={category.id}>

@@ -2,7 +2,7 @@ import { isValidObjectId, Types, type ClientSession } from "mongoose";
 import { Bill, Category, Item } from "../db/models/index.ts";
 import { conflict, notFound } from "./http.ts";
 import type { Item as ItemShape } from "../../shared/types.ts";
-import type { Unit } from "../../shared/units.ts";
+import { isProduce, PRODUCE_CATEGORY, roundKg, type Unit } from "../../shared/units.ts";
 
 export function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -126,15 +126,50 @@ export async function requireItem(householdId: string, id: string): Promise<Item
   return item;
 }
 
-/** Throws unless the category belongs to this household (or is null). */
+/** Throws unless the category belongs to this household (or is null). Returns its name. */
 export async function assertCategoryInHousehold(
   householdId: string,
   categoryId: string | null,
   session?: ClientSession,
-): Promise<void> {
-  if (categoryId === null) return;
+): Promise<string | null> {
+  if (categoryId === null) return null;
   const row = await Category.findOne({ _id: categoryId, householdId }).session(session ?? null);
   if (!row) throw notFound("Category not found");
+  return row.name;
+}
+
+/**
+ * Produce bought by weight is kept in kg: a "g" default becomes "kg", with the pack size
+ * converted to match. Anything else (including count-based produce) is returned as is.
+ */
+export function produceItemUnits(
+  categoryName: string | null,
+  defaultUnit: Unit,
+  packSize: number | null,
+): { defaultUnit: Unit; packSize: number | null } {
+  if (!isProduce(categoryName) || defaultUnit !== "g") return { defaultUnit, packSize };
+  return { defaultUnit: "kg", packSize: packSize === null ? null : roundKg(packSize / 1000) };
+}
+
+/** Which of `itemIds` sit in this household's Produce category. */
+export async function produceItemIds(
+  householdId: string,
+  itemIds: string[],
+  session?: ClientSession,
+): Promise<Set<string>> {
+  if (itemIds.length === 0) return new Set();
+  const produceCategories = await Category.find({ householdId, nameLower: PRODUCE_CATEGORY })
+    .session(session ?? null)
+    .distinct("_id");
+  if (produceCategories.length === 0) return new Set();
+  const ids: Types.ObjectId[] = await Item.find({
+    householdId,
+    _id: { $in: itemIds },
+    categoryId: { $in: produceCategories },
+  })
+    .session(session ?? null)
+    .distinct("_id");
+  return new Set(ids.map((id) => id.toString()));
 }
 
 export type NewItem = { brand: string; name: string; categoryId: string | null; defaultUnit: Unit };
@@ -163,7 +198,8 @@ export async function findOrCreateItem(
     return existing._id.toString();
   }
 
-  await assertCategoryInHousehold(householdId, input.categoryId, session);
+  const categoryName = await assertCategoryInHousehold(householdId, input.categoryId, session);
+  const { defaultUnit } = produceItemUnits(categoryName, input.defaultUnit, null);
 
   const [created] = await Item.create(
     [
@@ -174,7 +210,7 @@ export async function findOrCreateItem(
         name: input.name,
         nameLower,
         categoryId: input.categoryId,
-        defaultUnit: input.defaultUnit,
+        defaultUnit,
       },
     ],
     { session },

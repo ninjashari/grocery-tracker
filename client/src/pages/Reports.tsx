@@ -6,6 +6,7 @@ import { useMediaQuery } from "../hooks/useMediaQuery.ts";
 import { SpendByMonthChart } from "../components/SpendByMonthChart.tsx";
 import { Card, CardHead, Empty, ErrorBanner, Loading, PageHead, Segmented } from "../components/ui.tsx";
 import { formatPaise } from "@shared/money.ts";
+import { formatBaseQuantity } from "@shared/units.ts";
 import type { SpendGrouping } from "@shared/schemas.ts";
 import type { Category, SpendBucket, SpendReport, TopItem } from "@shared/types.ts";
 
@@ -278,7 +279,7 @@ export function Reports() {
                       {item.purchaseCount}
                     </td>
                     <td className="num-cell mono" data-label="Quantity">
-                      {formatQuantity(item.totalBaseQuantity, item.baseUnit)}
+                      {formatBaseQuantity(item.totalBaseQuantity, item.baseUnit, item.categoryName)}
                     </td>
                     <td className="num-cell mono" data-label="Spend">
                       {formatPaise(item.totalPaise)}
@@ -292,11 +293,4 @@ export function Reports() {
       </Card>
     </>
   );
-}
-
-/** 2500 g reads better as 2.5 kg; 800 ml stays as ml. */
-function formatQuantity(baseQuantity: number, baseUnit: string): string {
-  if (baseUnit === "g") return baseQuantity >= 1000 ? `${(baseQuantity / 1000).toFixed(2)} kg` : `${baseQuantity.toFixed(0)} g`;
-  if (baseUnit === "ml") return baseQuantity >= 1000 ? `${(baseQuantity / 1000).toFixed(2)} L` : `${baseQuantity.toFixed(0)} ml`;
-  return `${baseQuantity.toFixed(0)} pcs`;
 }

@@ -60,3 +60,69 @@ export function basePricePaise(lineTotalPaise: number, baseQuantity: number, bas
   if (!Number.isFinite(lineTotalPaise) || !Number.isFinite(baseQuantity) || baseQuantity <= 0) return null;
   return (lineTotalPaise / baseQuantity) * BASE_PRICE_STEP[baseUnit].step;
 }
+
+/**
+ * Vegetables and fruits live in the "Produce" category. When they are bought by weight
+ * they are always recorded and shown in kg (never g), so every purchase of an onion lines
+ * up whether the receipt said "500 g" or "0.5 kg". Count-based purchases (pcs, dozen,
+ * pack) are left as they are — there is no weight to convert from.
+ */
+export const PRODUCE_CATEGORY = "produce";
+
+export function isProduce(categoryName: string | null | undefined): boolean {
+  return typeof categoryName === "string" && categoryName.trim().toLowerCase() === PRODUCE_CATEGORY;
+}
+
+/** Round to 3 decimals (gram precision in kg) without float noise like 0.30000000000000004. */
+export function roundKg(value: number): number {
+  return Math.round(value * 1000) / 1000;
+}
+
+/** A produce quantity in g becomes the same weight in kg; every other unit is unchanged. */
+export function normalizeProduceQuantity(quantity: number, unit: Unit): { quantity: number; unit: Unit } {
+  if (unit === "g") return { quantity: roundKg(quantity / 1000), unit: "kg" };
+  return { quantity, unit };
+}
+
+/** Price step for display: produce bought by weight is quoted per kg, everything else as before. */
+export function priceStepFor(
+  baseUnit: BaseUnit,
+  categoryName: string | null | undefined,
+): { step: number; label: string } {
+  if (baseUnit === "g" && isProduce(categoryName)) return { step: 1000, label: "per kg" };
+  return BASE_PRICE_STEP[baseUnit];
+}
+
+/**
+ * Convert a price the server quoted per BASE_PRICE_STEP (per 100 g / 100 ml / pc) to the
+ * display step from `priceStepFor` (e.g. per kg for produce).
+ */
+export function rescaleBasePrice(
+  basePricePaise: number,
+  baseUnit: BaseUnit,
+  categoryName: string | null | undefined,
+): number {
+  return (basePricePaise / BASE_PRICE_STEP[baseUnit].step) * priceStepFor(baseUnit, categoryName).step;
+}
+
+function trimNumber(value: number, decimals: number): string {
+  return Number(value.toFixed(decimals)).toString();
+}
+
+/** Human-readable total of a base quantity: produce weights always in kg. */
+export function formatBaseQuantity(
+  baseQuantity: number,
+  baseUnit: BaseUnit | string,
+  categoryName?: string | null,
+): string {
+  if (baseUnit === "g") {
+    if (isProduce(categoryName) || baseQuantity >= 1000) return `${trimNumber(baseQuantity / 1000, 3)} kg`;
+    return `${trimNumber(baseQuantity, 1)} g`;
+  }
+  if (baseUnit === "ml") {
+    if (baseQuantity >= 1000) return `${trimNumber(baseQuantity / 1000, 2)} L`;
+    return `${trimNumber(baseQuantity, 1)} ml`;
+  }
+  return `${trimNumber(baseQuantity, 2)} pcs`;
+}
+
